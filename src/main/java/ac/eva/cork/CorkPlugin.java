@@ -1,14 +1,12 @@
 package ac.eva.cork;
 
-import ac.eva.cork.command.CorkInfoCommands;
-import ac.eva.cork.command.CorkLifecycleCommands;
-import ac.eva.cork.command.CorkSuggestions;
-import ac.eva.cork.paper.CorkEntrypointHandler;
-import ac.eva.cork.paper.storage.CorkServerPluginProviderStorage;
-import ac.eva.cork.reflection.BukkitJavaPluginReflection;
-import ac.eva.cork.reflection.BukkitSimplePluginManagerReflection;
-import ac.eva.cork.reflection.PaperInstanceManagerReflection;
-import ac.eva.cork.reflection.PaperSimpleProviderStorageReflection;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.CommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
@@ -25,7 +23,6 @@ import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import io.papermc.paper.plugin.provider.PluginProvider;
 import io.papermc.paper.plugin.provider.source.FileProviderSource;
 import io.papermc.paper.plugin.storage.SimpleProviderStorage;
-import lombok.extern.slf4j.Slf4j;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -40,16 +37,18 @@ import org.incendo.cloud.annotations.AnnotationParser;
 import org.incendo.cloud.execution.ExecutionCoordinator;
 import org.incendo.cloud.paper.LegacyPaperCommandManager;
 
-import java.io.IOException;
-import java.lang.reflect.Field;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import ac.eva.cork.command.CorkInfoCommands;
+import ac.eva.cork.command.CorkLifecycleCommands;
+import ac.eva.cork.command.CorkSuggestions;
+import ac.eva.cork.paper.CorkEntrypointHandler;
+import ac.eva.cork.paper.PluginFileIndex;
+import ac.eva.cork.paper.storage.CorkServerPluginProviderStorage;
+import ac.eva.cork.reflection.BukkitJavaPluginReflection;
+import ac.eva.cork.reflection.BukkitSimplePluginManagerReflection;
+import ac.eva.cork.reflection.PaperInstanceManagerReflection;
+import ac.eva.cork.reflection.PaperSimpleProviderStorageReflection;
 
-@Slf4j
-public class CorkPlugin extends JavaPlugin {
+public final class CorkPlugin extends JavaPlugin {
     private static final FileProviderSource FILE_PROVIDER_SOURCE = new FileProviderSource("cork file '%s'"::formatted);
     private static final List<Entrypoint<?>> UNLOADED_ENTRYPOINTS = List.of(
             Entrypoint.BOOTSTRAPPER,
@@ -58,16 +57,16 @@ public class CorkPlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        // todo: switch to non-legacy. this was just to enable hot reloading on the test server
+        PluginFileIndex pluginFileIndex = new PluginFileIndex(getPluginsDirectory(), getSLF4JLogger());
         LegacyPaperCommandManager<CommandSender> commandManager = LegacyPaperCommandManager.createNative(
                 this,
                 ExecutionCoordinator.asyncCoordinator()
         );
         AnnotationParser<CommandSender> annotationParser = new AnnotationParser<>(commandManager, CommandSender.class);
         annotationParser.parse(
-                new CorkSuggestions(this),
+                new CorkSuggestions(pluginFileIndex),
                 new CorkInfoCommands(),
-                new CorkLifecycleCommands(this)
+                new CorkLifecycleCommands(this, pluginFileIndex)
         );
     }
 
@@ -87,7 +86,7 @@ public class CorkPlugin extends JavaPlugin {
             path = FILE_PROVIDER_SOURCE.prepareContext(path);
             FILE_PROVIDER_SOURCE.registerProviders(corkEntrypointHandler, path);
         } catch (IllegalArgumentException exception) {
-            return null; // return null when the plugin file is not valid / plugin type is unknown
+            throw new InvalidPluginException(exception.getMessage(), exception);
         } catch (PluginGraphCycleException exception) {
             throw new InvalidPluginException("cannot import plugin that causes cyclic dependencies!");
         } catch (Exception e) {
@@ -109,22 +108,26 @@ public class CorkPlugin extends JavaPlugin {
 
         Bukkit.getPluginManager().enablePlugin(lastPlugin);
 
-        // register commands
         PaperCommands.INSTANCE.setValid();
         LifecycleEventRunner.INSTANCE.callReloadableRegistrarEvent(LifecycleEvents.COMMANDS, PaperCommands.INSTANCE, Plugin.class, ReloadableRegistrarEvent.Cause.RELOAD);
-
-        // sync commands to already existing players
-        CraftServer server = (CraftServer) Bukkit.getServer();
-        server.syncCommands();
+        ((CraftServer) Bukkit.getServer()).syncCommands();
 
         return lastPlugin;
     }
 
     public void unloadPlugin(Plugin plugin) {
-        // 1. disable
         Bukkit.getPluginManager().disablePlugin(plugin);
+        unregisterCommands(plugin);
+        removeFromPluginManagers(plugin);
+        removeLaunchProviders(plugin);
+        closeClassLoader(plugin);
+    }
 
-        // 2. update commands
+    public Path getPluginsDirectory() {
+        return getDataPath().getParent();
+    }
+
+    private void unregisterCommands(Plugin plugin) {
         SimpleCommandMap commandMap = BukkitSimplePluginManagerReflection.getSimpleCommandMap();
         Map<String, Command> knownCommands = BukkitSimplePluginManagerReflection.getSimpleKnownCommands(commandMap);
 
@@ -134,24 +137,18 @@ public class CorkPlugin extends JavaPlugin {
                     String name = entry.getKey();
                     if (name.contains(":")) {
                         return name.split(":")[0].equalsIgnoreCase(plugin.getName());
-                    } else {
-                        Command pluginCommand = knownCommands.get(plugin.getName().toLowerCase(Locale.ENGLISH) + ":" + name.toLowerCase(Locale.ENGLISH));
-                        if (pluginCommand != null && pluginCommand == entry.getValue()) {
-                            return true;
-                        }
-
-                        CommandNode<CommandSourceStack> child = dispatcher.getRoot().getChild(name);
-                        if (child == null) return false;
-
-                        if (child.apiCommandMeta != null) {
-                            PluginMeta pluginMeta = child.apiCommandMeta.pluginMeta();
-                            if (pluginMeta == null) return false;
-
-                            return pluginMeta.getName().equalsIgnoreCase(plugin.getName());
-                        }
-
-                        return false;
                     }
+
+                    Command pluginCommand = knownCommands.get(plugin.getName().toLowerCase(Locale.ENGLISH) + ":" + name.toLowerCase(Locale.ENGLISH));
+                    if (pluginCommand != null && pluginCommand == entry.getValue()) {
+                        return true;
+                    }
+
+                    CommandNode<CommandSourceStack> child = dispatcher.getRoot().getChild(name);
+                    if (child == null || child.apiCommandMeta == null) return false;
+
+                    PluginMeta pluginMeta = child.apiCommandMeta.pluginMeta();
+                    return pluginMeta != null && pluginMeta.getName().equalsIgnoreCase(plugin.getName());
                 })
                 .toList();
 
@@ -161,49 +158,42 @@ public class CorkPlugin extends JavaPlugin {
             knownCommands.remove(command.getName());
         }
 
-        CraftServer server = (CraftServer) Bukkit.getServer();
-        server.syncCommands();
+        ((CraftServer) Bukkit.getServer()).syncCommands();
 
         for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
             onlinePlayer.updateCommands();
         }
+    }
 
-        // 3. remove from SimplePluginManager plugin lists
-        List<Plugin> simpleManagerPlugins = BukkitSimplePluginManagerReflection.getSimpleManagerPlugins();
-        Map<String, Plugin> simpleManagerLookupNames = BukkitSimplePluginManagerReflection.getSimpleManagerLookupNames();
+    private void removeFromPluginManagers(Plugin plugin) {
+        String lookupName = plugin.getName().toLowerCase(Locale.ENGLISH);
 
-        simpleManagerPlugins.removeIf(op -> op.getName().equalsIgnoreCase(plugin.getName()));
-        simpleManagerLookupNames.remove(plugin.getName().toLowerCase(Locale.ENGLISH));
+        BukkitSimplePluginManagerReflection.getSimpleManagerPlugins()
+                .removeIf(other -> other.getName().equalsIgnoreCase(plugin.getName()));
+        BukkitSimplePluginManagerReflection.getSimpleManagerLookupNames().remove(lookupName);
 
-        // 4. remove from PaperPluginInstanceManager plugin lists
-        Map<String, Plugin> paperManagerLookupNames = PaperInstanceManagerReflection.getPaperManagerLookupNames();
-        List<Plugin> paperManagerPlugins = PaperInstanceManagerReflection.getPaperManagerPlugins();
+        PaperInstanceManagerReflection.getPaperManagerPlugins()
+                .removeIf(other -> other.getName().equalsIgnoreCase(plugin.getName()));
+        PaperInstanceManagerReflection.getPaperManagerLookupNames().remove(lookupName);
+    }
 
-        paperManagerPlugins.removeIf(op -> op.getName().equalsIgnoreCase(plugin.getName()));
-        paperManagerLookupNames.remove(plugin.getName().toLowerCase(Locale.ENGLISH));
-
-        // 5. remove from LaunchEntrypointHandler providers
+    private void removeLaunchProviders(Plugin plugin) {
         for (Entrypoint<?> entrypoint : UNLOADED_ENTRYPOINTS) {
             SimpleProviderStorage<?> storage = (SimpleProviderStorage<?>) LaunchEntryPointHandler.INSTANCE.get(entrypoint);
             List<PluginProvider<?>> providers = PaperSimpleProviderStorageReflection.getStorageProviders(storage);
 
-            for (PluginProvider<?> provider : new ArrayList<>(providers)) {
-                if (!provider.getMeta().getName().equalsIgnoreCase(plugin.getName())) {
-                    continue;
-                }
-
-                providers.remove(provider);
-            }
+            providers.removeIf(provider -> provider.getMeta().getName().equalsIgnoreCase(plugin.getName()));
         }
+    }
 
-        // 6. close classloader
+    private void closeClassLoader(Plugin plugin) {
         ClassLoader classLoader = plugin.getClass().getClassLoader();
 
         if (classLoader instanceof PaperPluginClassLoader paperPluginClassLoader) {
             try {
                 paperPluginClassLoader.close();
             } catch (IOException ex) {
-                log.error("failed to close paper plugin class loader", ex);
+                getSLF4JLogger().error("failed to close paper plugin class loader", ex);
             }
 
             return;
@@ -221,16 +211,12 @@ public class CorkPlugin extends JavaPlugin {
 
                 pluginClassLoader.close();
             } catch (IOException | NoSuchFieldException | IllegalAccessException ex) {
-                log.error("failed to close plugin class loader", ex);
+                getSLF4JLogger().error("failed to close plugin class loader", ex);
             }
 
             return;
         }
 
-        log.warn("plugin class loader was unknown, skipped close (classloader={})", classLoader.getClass());
-    }
-
-    public Path getPluginsDirectory() {
-        return getDataPath().getParent();
+        getSLF4JLogger().warn("plugin class loader was unknown, skipped close (classloader={})", classLoader.getClass());
     }
 }

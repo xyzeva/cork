@@ -1,10 +1,10 @@
 package ac.eva.cork.command;
 
-import ac.eva.cork.CorkPlugin;
-import ac.eva.cork.CorkStyling;
-import ac.eva.cork.reflection.BukkitJavaPluginReflection;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
+
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
@@ -14,20 +14,41 @@ import org.incendo.cloud.annotations.Argument;
 import org.incendo.cloud.annotations.Command;
 import org.incendo.cloud.annotations.Permission;
 
-import java.io.File;
+import ac.eva.cork.CorkPlugin;
+import ac.eva.cork.CorkStyling;
+import ac.eva.cork.paper.PluginFileIndex;
+import ac.eva.cork.reflection.BukkitJavaPluginReflection;
 
-@Slf4j
-@RequiredArgsConstructor
-public class CorkLifecycleCommands {
-
+public final class CorkLifecycleCommands {
     private final CorkPlugin plugin;
+    private final PluginFileIndex pluginFileIndex;
 
-    @Command("cork load <file>")
+    public CorkLifecycleCommands(CorkPlugin plugin, PluginFileIndex pluginFileIndex) {
+        this.plugin = plugin;
+        this.pluginFileIndex = pluginFileIndex;
+    }
+
+    @Command("cork load <plugin>")
     @Permission("cork.load")
-    public void corkLoad(CommandSender sender, @Argument(value = "file", suggestions = "pluginFiles") String fileName) {
-        File pluginFile = this.plugin.getPluginsDirectory().resolve(fileName).toFile();
-        if (!pluginFile.exists() || !pluginFile.isFile()) {
-            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("plugin file doesn't exist")));
+    public void corkLoad(CommandSender sender, @Argument(value = "plugin", suggestions = "pluginFiles") String target) {
+        List<Path> namedFiles = this.pluginFileIndex.filesNamed(target);
+        if (namedFiles.size() > 1) {
+            String fileNames = namedFiles.stream()
+                    .map(path -> path.getFileName().toString())
+                    .collect(Collectors.joining(", "));
+            sender.sendMessage(CorkStyling.PREFIX
+                    .append(Component.text("multiple files declare plugin"))
+                    .appendSpace()
+                    .append(Component.text(target, CorkStyling.PRIMARY_COLOR))
+                    .append(Component.text(" (%s), use the file name instead".formatted(fileNames))));
+            return;
+        }
+
+        Path pluginFile = namedFiles.isEmpty()
+                ? this.plugin.getPluginsDirectory().resolve(target)
+                : namedFiles.getFirst();
+        if (!Files.isRegularFile(pluginFile)) {
+            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("no plugin or plugin file found with that name")));
             return;
         }
 
@@ -49,20 +70,7 @@ public class CorkLifecycleCommands {
             return;
         }
 
-        Bukkit.getGlobalRegionScheduler().run(this.plugin, $ -> {
-            try {
-                this.plugin.unloadPlugin(targetPlugin);
-                sender.sendMessage(CorkStyling.PREFIX
-                        .append(Component.text("disabled and unloaded plugin"))
-                        .appendSpace()
-                        .append(Component.text(targetPlugin.getName(), CorkStyling.PRIMARY_COLOR)));
-            } catch (Exception ex) {
-                sender.sendMessage(CorkStyling.PREFIX
-                        .append(Component.text("failed to unload plugin: "))
-                        .append(Component.text(ex.getMessage()))
-                );
-            }
-        });
+        Bukkit.getGlobalRegionScheduler().run(this.plugin, task -> unloadWithFeedback(sender, targetPlugin));
     }
 
     @Command("cork reload <plugin>")
@@ -71,7 +79,7 @@ public class CorkLifecycleCommands {
         Plugin targetPlugin = Bukkit.getPluginManager().getPlugin(pluginName);
         if (targetPlugin == null) {
             sender.sendMessage(CorkStyling.PREFIX
-                    .append(Component.text("failed to find plugin to reload, is the plugin not already loaded? use /cork load <file> for that.")));
+                    .append(Component.text("failed to find plugin to reload, is the plugin not already loaded? use /cork load <plugin> for that.")));
             return;
         }
 
@@ -82,99 +90,41 @@ public class CorkLifecycleCommands {
         }
 
         if (!(targetPlugin instanceof JavaPlugin targetJavaPlugin)) {
-            log.warn("plugin wasn't a java plugin, not sure how this happened (class={})", targetPlugin.getClass());
+            this.plugin.getSLF4JLogger().warn("plugin wasn't a java plugin, not sure how this happened (class={})", targetPlugin.getClass());
             sender.sendMessage(CorkStyling.PREFIX
                     .append(Component.text("plugin isn't a java plugin? check your console for more details.")));
             return;
         }
-        File pluginFile = BukkitJavaPluginReflection.getPluginFile(targetJavaPlugin);
+        Path pluginFile = BukkitJavaPluginReflection.getPluginFile(targetJavaPlugin).toPath();
 
-        Bukkit.getGlobalRegionScheduler().run(this.plugin, $ -> {
-            try {
-                this.plugin.unloadPlugin(targetPlugin);
-                sender.sendMessage(CorkStyling.PREFIX
-                        .append(Component.text("disabled and unloaded plugin"))
-                        .appendSpace()
-                        .append(Component.text(targetPlugin.getName(), CorkStyling.PRIMARY_COLOR)));
-            } catch (Exception ex) {
-                sender.sendMessage(CorkStyling.PREFIX
-                        .append(Component.text("failed to unload plugin: "))
-                        .append(Component.text(ex.getMessage()))
-                );
-                return;
+        Bukkit.getGlobalRegionScheduler().run(this.plugin, task -> {
+            if (unloadWithFeedback(sender, targetPlugin)) {
+                loadPluginWithFeedback(sender, pluginFile);
             }
-
-            loadPluginWithFeedback(sender, pluginFile);
         });
     }
 
-    // todo: figure out why these dont work.
-    // it appears PaperPluginInstanceManager closes classloaders and unregisters them from the pools, causing some weird behavior:
-    // 1. the plugin gets enabled in "unsafe" mode with the global scope classloader
-    // 2. lifecycle manager calls freak out because they have already been initialized once
-    // 3. (maybe) some classloader might be left somewhere?
-    // realistically this should be fine as most people can just use unload to properly clean stuff up.
-    /*
-    @Command("cork enable <plugin>")
-    @Permission("cork.enable")
-    public void corkEnable(CommandSender sender, @Argument(value = "plugin", suggestions = "plugins") String pluginName) {
-        Plugin targetPlugin = Bukkit.getPluginManager().getPlugin(pluginName);
-        if (targetPlugin == null) {
-            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("plugin doesn't exist or isn't loaded")));
-            return;
-        }
-
-        if (targetPlugin == this.plugin) {
+    private boolean unloadWithFeedback(CommandSender sender, Plugin targetPlugin) {
+        try {
+            this.plugin.unloadPlugin(targetPlugin);
+        } catch (Exception ex) {
             sender.sendMessage(CorkStyling.PREFIX
-                    .append(Component.text("sadly, the jvm doesn't like cork doing actions to itself. sorry!")));
-            return;
+                    .append(Component.text("failed to unload plugin: "))
+                    .append(Component.text(String.valueOf(ex.getMessage()))));
+            return false;
         }
 
-
-        if (targetPlugin.isEnabled()) {
-            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("plugin is already enabled")));
-            return;
-        }
-
-        Bukkit.getPluginManager().enablePlugin(targetPlugin);
         sender.sendMessage(CorkStyling.PREFIX
-                .append(Component.text("enabled plugin"))
+                .append(Component.text("disabled and unloaded plugin"))
                 .appendSpace()
                 .append(Component.text(targetPlugin.getName(), CorkStyling.PRIMARY_COLOR)));
+        return true;
     }
 
-    @Command("cork disable <plugin>")
-    @Permission("cork.disable")
-    public void corkDisable(CommandSender sender, @Argument(value = "plugin", suggestions = "plugins") String pluginName) {
-        Plugin targetPlugin = Bukkit.getPluginManager().getPlugin(pluginName);
-        if (targetPlugin == null) {
-            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("plugin doesn't exist or isn't loaded")));
-            return;
-        }
-
-        if (targetPlugin == this.plugin) {
-            sender.sendMessage(CorkStyling.PREFIX
-                    .append(Component.text("sadly, the jvm doesn't like cork doing actions to itself. sorry!")));
-            return;
-        }
-
-        if (!targetPlugin.isEnabled()) {
-            sender.sendMessage(CorkStyling.PREFIX.append(Component.text("plugin is already disabled")));
-            return;
-        }
-
-        Bukkit.getPluginManager().disablePlugin(targetPlugin);
-        sender.sendMessage(CorkStyling.PREFIX
-                .append(Component.text("disabled plugin"))
-                .appendSpace()
-                .append(Component.text(targetPlugin.getName(), CorkStyling.PRIMARY_COLOR)));
-    }
-     */
-
-    private void loadPluginWithFeedback(CommandSender sender, File pluginFile) {
-        Bukkit.getGlobalRegionScheduler().run(this.plugin, $ -> {
+    private void loadPluginWithFeedback(CommandSender sender, Path pluginFile) {
+        Bukkit.getGlobalRegionScheduler().run(this.plugin, task -> {
             try {
-                Plugin loadedPlugin = this.plugin.loadPlugin(pluginFile.toPath());
+                Plugin loadedPlugin = this.plugin.loadPlugin(pluginFile);
                 sender.sendMessage(CorkStyling.PREFIX
                         .append(Component.text("loaded and enabled plugin"))
                         .appendSpace()
@@ -182,8 +132,7 @@ public class CorkLifecycleCommands {
             } catch (Exception ex) {
                 sender.sendMessage(CorkStyling.PREFIX
                         .append(Component.text("failed to load plugin: "))
-                        .append(Component.text(ex.getMessage()))
-                );
+                        .append(Component.text(String.valueOf(ex.getMessage()))));
             }
         });
     }
