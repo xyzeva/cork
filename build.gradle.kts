@@ -19,9 +19,9 @@ dependencies {
         "org.incendo:cloud-core",
         "org.incendo:cloud-annotations",
     ).forEach {
-        bukkitLibrary("$it:2.0.0")
+        bukkitLibrary("$it:2.1.0")
     }
-    bukkitLibrary("org.incendo:cloud-paper:2.0.0-beta.16")
+    bukkitLibrary("org.incendo:cloud-paper:2.0.1")
 }
 
 java {
