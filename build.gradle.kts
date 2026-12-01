@@ -1,33 +1,31 @@
 plugins {
     id("java")
-    id("io.papermc.paperweight.userdev") version "2.0.0-beta.19"
+    id("io.papermc.paperweight.userdev") version "2.0.0-beta.24"
     id("de.eldoria.plugin-yml.bukkit") version "0.9.0"
-    id("io.freefair.lombok") version "9.2.0"
-    id("xyz.jpenilla.run-paper") version "3.0.2"
+    id("xyz.jpenilla.run-paper") version "3.1.0"
 }
 
 group = "ac.eva"
-version = "1.1.1"
+version = "1.2.0"
 
 repositories {
     mavenCentral()
 }
 
 dependencies {
-    paperweight.paperDevBundle("1.21.11-R0.1-SNAPSHOT")
+    paperweight.paperDevBundle("26.3.build.265-stable")
 
-    // cloud
     listOf(
         "org.incendo:cloud-core",
         "org.incendo:cloud-annotations",
     ).forEach {
-        bukkitLibrary("$it:2.0.0")
+        bukkitLibrary("$it:2.1.0")
     }
-    bukkitLibrary("org.incendo:cloud-paper:2.0.0-beta.16")
+    bukkitLibrary("org.incendo:cloud-paper:2.0.1")
 }
 
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
 }
 
 bukkit {
@@ -35,5 +33,5 @@ bukkit {
     authors = listOf("xyzeva")
     main = "ac.eva.cork.CorkPlugin"
     foliaSupported = true
-    apiVersion = "1.21"
+    apiVersion = "26.3"
 }

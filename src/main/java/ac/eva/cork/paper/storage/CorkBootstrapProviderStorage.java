@@ -6,11 +6,13 @@ import io.papermc.paper.plugin.entrypoint.LaunchEntryPointHandler;
 import io.papermc.paper.plugin.entrypoint.dependency.MetaDependencyTree;
 import io.papermc.paper.plugin.provider.PluginProvider;
 import io.papermc.paper.plugin.storage.BootstrapProviderStorage;
-import lombok.RequiredArgsConstructor;
 
-@RequiredArgsConstructor
-public class CorkBootstrapProviderStorage extends BootstrapProviderStorage {
+public final class CorkBootstrapProviderStorage extends BootstrapProviderStorage {
     private final MetaDependencyTree dependencyTree;
+
+    public CorkBootstrapProviderStorage(MetaDependencyTree dependencyTree) {
+        this.dependencyTree = dependencyTree;
+    }
 
     @Override
     public void register(PluginProvider<PluginBootstrap> provider) {

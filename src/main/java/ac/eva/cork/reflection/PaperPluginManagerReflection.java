@@ -1,30 +1,20 @@
 package ac.eva.cork.reflection;
 
-import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
-import lombok.experimental.UtilityClass;
-import org.bukkit.Bukkit;
-import org.bukkit.plugin.SimplePluginManager;
-
 import java.lang.reflect.Field;
 
-@UtilityClass
-public class PaperPluginManagerReflection {
-    public PaperPluginManagerImpl getPaperPluginManager() {
-        SimplePluginManager simplePluginManager = (SimplePluginManager) Bukkit.getPluginManager();
+import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 
-        return (PaperPluginManagerImpl) simplePluginManager.paperPluginManager;
-    }
+public final class PaperPluginManagerReflection {
+    private PaperPluginManagerReflection() {}
 
-    public Object getPaperInstanceManager() {
-        PaperPluginManagerImpl paperPluginManager = getPaperPluginManager();
-
+    public static Object getPaperInstanceManager() {
         try {
             Field instanceManagerField = PaperPluginManagerImpl.class.getDeclaredField("instanceManager");
             instanceManagerField.setAccessible(true);
 
-            return instanceManagerField.get(paperPluginManager);
-        } catch (Exception ex) {
-            throw new RuntimeException(ex);
+            return instanceManagerField.get(PaperPluginManagerImpl.getInstance());
+        } catch (NoSuchFieldException | IllegalAccessException ex) {
+            throw new IllegalStateException(ex);
         }
     }
 }

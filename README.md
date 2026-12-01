@@ -4,7 +4,7 @@ a plugin manager for paper servers that supports hot reloading paper plugins
 
 ## installation
 
-you have to have a paper-based server (versions older than 1.21 untested and unsupported)
+you have to have a paper-based server running minecraft 26.3 (older versions are unsupported)
 
 you can download the plugin jar file from [the latest github release](https://github.com/xyzeva/cork/releases/latest) and put it in your plugins folder
 
